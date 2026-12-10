@@ -5,7 +5,31 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-DEFAULT={'sources':{'camera1':{'enabled':False,'label':'内蔵カメラ','ui':{'kind':'camera','uri':'/dev/video0','width':1280,'height':720,'fps':15,'protocol':'srt','host':'server','port':9001},'input_args':'-f v4l2 -framerate 15 -video_size 1280x720 -i /dev/video0','destination':'srt://server:9001?mode=caller','encoder':'libx264','bitrate':'1M','extra_args':'','format':'mpegts'}}}
+DEFAULT={'sources':{'camera1':{'enabled':False,'label':'内蔵カメラ','ui':{'kind':'camera','uri':'/dev/video0','width':1280,'height':720,'fps':15,'protocol':'srt','host':'server','port':9001},'input_args':'-f v4l2 -framerate 15 -video_size 1280x720 -i /dev/video0','destination':'srt://server:9001?mode=caller','encoder':'libx264','timestamp_overlay':True,'bitrate':'1M','extra_args':'','format':'mpegts'}}}
+# Use the sender's local wall clock at filter time, not the receiver's clock.
+# FFmpeg needs drawtext (with fontconfig) and an installed Sans font.
+TIMESTAMP_FILTER = r"drawtext=font=Sans:text='%{localtime\:%Y-%m-%d %H\\\:%M\\\:%S}':x=w-tw-max(4\,h*0.015):y=h-th-max(4\,h*0.015):fontsize=max(8\,min(h*0.025\,w/14)):fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=3"
+
+
+def output_options(s, enc):
+    extra=shlex.split(s.get('extra_args',''))
+    enabled=s.get('timestamp_overlay',enc!='copy')
+    if not isinstance(enabled,bool):raise ValueError('timestamp_overlay must be boolean')
+    if not enabled:return extra
+    if enc=='copy':raise ValueError('時刻描画には再エンコードが必要です（copyでは無効にしてください）')
+    # Preserve an existing simple video filter by appending the clock.
+    if any(x.split('=')[0].startswith(('-filter_complex','-lavfi','-filter_script')) for x in extra):
+        raise ValueError('複雑なフィルタを使う場合は時刻描画を無効にしてください')
+    indices=[i for i,x in enumerate(extra) if x.split('=')[0] in ('-vf','-filter:v','-filter:v:0','-filter:0','-filter')]
+    if len(indices)>1:raise ValueError('時刻描画と併用する映像フィルタは1つにまとめてください')
+    if indices:
+        i=indices[0]
+        if '=' in extra[i]:extra[i]+=','+TIMESTAMP_FILTER
+        elif i+1<len(extra):extra[i+1]+=','+TIMESTAMP_FILTER
+        else:raise ValueError('映像フィルタが指定されていません')
+    else:extra+=['-vf',TIMESTAMP_FILTER]
+    return extra
+
 def command(s):
     args=shlex.split(s['input_args'],posix=True)
     if args.count('-i')!=1 or args[-2:-1]!=['-i']:raise ValueError('input_args must end with one -i INPUT')
@@ -17,7 +41,7 @@ def command(s):
     if enc!='copy':
         a+=['-b:v',s.get('bitrate','2M')]
         if enc=='libx264':a+=['-preset','veryfast','-tune','zerolatency','-pix_fmt','yuv420p','-g','30']
-    a+=shlex.split(s.get('extra_args',''))+['-f',fmt,dest]
+    a+=output_options(s,enc)+['-f',fmt,dest]
     return a
 
 def validate(d):

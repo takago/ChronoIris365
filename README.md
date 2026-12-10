@@ -318,3 +318,14 @@ ChronoIris365は24時間365日の稼働を目標とする開発中のソフト�
 ### 時刻表示（v0.3.8）
 
 Server WebUIの日時はブラウザのローカル時刻で秒単位（YYYY-MM-DD HH:MM:SS）に表示します．MCPの絶対時刻は整数のUNIX秒（小数部分切り捨て）で返します．画像の時刻メタデータも秒単位です．内部DB，REST API，署名付きURL，動画の再生位置，認識所要時間の精度は維持します．秒単位のMCP時刻は表示用の近似値であり，厳密な区間境界の取得にはREST APIを使用してください．
+
+
+### Clientの日時オーバーレイ（v0.3.9）
+
+Desktop / Headless Clientでは，既定で送信映像の右下に送信元PCのローカル日時（`YYYY-MM-DD HH:MM:SS`）を小さな白文字と半透明の黒背景で焼き込みます．ソース名・ミリ秒は表示しません．Desktopのプレビューにも表示されます．設定画面で無効化できます（`timestamp_overlay: false`）．
+
+FFmpegの `drawtext`（fontconfig対応）とSansフォントが必要です．Ubuntu系では必要に応じて `sudo apt install fontconfig fonts-dejavu-core` を実行してください．ストリームコピー（`copy`）は再エンコードを行わないため，既存のcopy設定では既定で無効です．複雑なカスタムフィルタを使用する場合も無効化してください．
+
+表示時刻はクライアントでのフィルタ処理時刻であり，厳密なセンサー露光時刻ではありません．NTP等で送信元の時計を同期してください．ServerのDB時刻やMCPの時刻は変更しません．Serverに直接接続されたカメラや外部FFmpegからの送信には自動適用されません．日時の変化が適応型認識や動体判定に影響する可能性があります．
+
+更新時はDesktopを明示的に終了し，`./install.sh --desktop` を実行してください．Headlessの常駐運用は `./install.sh --headless --service` で更新します．
