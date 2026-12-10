@@ -4,14 +4,15 @@ from datetime import datetime, timezone
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit, urlencode, quote
-import hashlib, secrets, threading
+import hashlib, secrets, threading, math
+from typing import Literal
 from .tls import tls_verify
 from .media import extract,decode,capabilities
 from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 from .config import Config, Vision
-from .engine import Manager, recognize, resize, jpeg, get_model, encode_video, headers
+from .engine import Manager, recognize, resize, jpeg, get_model, encode_video, headers, embed, embedding_key
 from .store import Store
 from . import __version__
 
@@ -318,6 +319,33 @@ def create_app(config_path=None,data_dir=None):
                 r=c.get(e.url.rstrip('/')+'/models',headers=headers(e));r.raise_for_status(); models=[x['id'] for x in r.json()['data']]
             return {'model':e.model or (models[0] if models else None),'available_models':models,'configured_model_found':not e.model or e.model in models,'note':'Model listing only; live inference tested by recognition status'}
         except Exception as ex:raise HTTPException(502,str(ex)[:500])
+    @app.get('/api/embedding/progress')
+    def embedding_progress():
+        require_admin();e=cfg.get().embedding
+        key=embedding_key(e,e.model) if e.model else (mgr.embedding_model_key if mgr.embedding_model_url==e.url else None)
+        return store.embedding_counts(key)|{'status':mgr.embedding_status,'enabled':e.enabled}
+    @app.post('/api/embedding/probe')
+    def embedding_probe():
+        require_admin();e=cfg.get().embedding;started=time.monotonic()
+        try:
+            model=get_model(e);vectors=embed(e,['男性が椅子に腰掛けた','人が座った','自動車が道路を走る'],model)
+            if len(vectors)!=3 or not vectors[0] or any(len(v)!=len(vectors[0]) for v in vectors):raise ValueError('Invalid embedding dimensions')
+            def cosine(a,b):
+                value=sum(x*y for x,y in zip(a,b))/(math.sqrt(sum(x*x for x in a))*math.sqrt(sum(y*y for y in b)))
+                if not math.isfinite(value):raise ValueError('Invalid embedding')
+                return max(-1.,min(1.,value))
+            return {'model':model,'dimensions':len(vectors[0]),'similar':cosine(vectors[0],vectors[1]),'different':cosine(vectors[0],vectors[2]),'elapsed_seconds':time.monotonic()-started}
+        except Exception as ex:raise HTTPException(502,str(ex)[:500])
+    @app.post('/api/embedding/rebuild')
+    def embedding_rebuild():
+        require_admin();e=cfg.get().embedding
+        if not e.enabled:raise HTTPException(409,'Enable Embedding first')
+        if not mgr.embedding_lock.acquire(blocking=False):raise HTTPException(409,'Indexing in progress; retry later')
+        try:
+            model=get_model(e);key=embedding_key(e,model);count=store.clear_embeddings(key)
+            mgr.embedding_status='indexing';return {'deleted':count}
+        except Exception as ex:raise HTTPException(502,str(ex)[:500])
+        finally:mgr.embedding_lock.release()
     probe_lock=threading.Lock()
     @app.post('/api/vlm/probe')
     def probe(body:dict):
@@ -403,14 +431,15 @@ def create_app(config_path=None,data_dir=None):
         return FileResponse(path,media_type='video/mp4' if r['kind']=='video' else 'image/jpeg')
     @app.get('/api/image_at/{source}')
     def image(source:str,time:str):return snapshot(source,time)
-    def scoped_search(q,source,a,b,limit):
-        result=mgr.search(q,source,a,b,limit,allowed_sources())
-        if principal.get()!=ADMIN and result.get('warning'):result['warning']='Embedding unavailable; lexical only'
+    def scoped_search(q,source,a,b,limit,mode="hybrid",min_similarity=None):
+        try:result=mgr.search(q,source,a,b,limit,allowed_sources(),mode,min_similarity)
+        except ValueError as ex:raise HTTPException(422,str(ex))
+        if principal.get()!=ADMIN and result.get('warning'):result['warning']='Embedding unavailable or disabled'
         return result
     @app.get('/api/search')
-    def search(q:str=Query(min_length=1,max_length=1000),source:str|None=None,start:str='0',end:str='999999999999',limit:int=Query(30,ge=1,le=100)):
+    def search(q:str=Query(min_length=1,max_length=1000),source:str|None=None,start:str='0',end:str='999999999999',limit:int=Query(30,ge=1,le=100),mode:Literal["lexical","semantic","hybrid"]="hybrid",min_similarity:float|None=Query(None,ge=-1,le=1)):
         if source is not None:source_exists(source)
-        a,b=bounds(start,end);return scoped_search(q,source,a,b,limit)
+        a,b=bounds(start,end);return scoped_search(q,source,a,b,limit,mode,min_similarity)
     @app.post('/api/reanalyze/{source}')
     def rean(source:str,body:dict):
         try:return reanalyze(source,body['start'],body['end'],str(body.get('instruction',''))[:4000])
@@ -433,7 +462,7 @@ def create_app(config_path=None,data_dir=None):
     # Stateless MCP Streamable HTTP, JSON response or one-shot SSE when requested.
     def tool(name,desc,props,required):return {'name':name,'description':desc,'inputSchema':{'type':'object','properties':props,'required':required,'additionalProperties':False}}
     st={'type':'string'};num={'type':'number'};tm={'anyOf':[num,st],'description':'UNIX seconds or ISO8601 with timezone'};src={'source':st};rg={**src,'start':tm,'end':tm};names=[
-        tool('list_sources','List current sources and health',{},[]),tool('get_current_scene','Cached current scene, including age and capture status',src,['source']),tool('get_current_image','Latest camera JPEG (image content)',src,['source']),tool('observe_scene','Analyze recent frames on demand',{**src,'instruction':st},['source']),tool('get_scene_at','Retrieve observations covering a time',{**src,'time':tm},['source','time']),tool('get_recent_activity','Recent observations',{**src,'seconds':num},['source']),tool('get_image_at','Archived image at time, representative if no motion video',{**src,'time':tm},['source','time']),tool('get_video_range','Video manifest with time offsets and missing intervals',rg,['source','start','end']),tool('get_video_at','Saved clip covering specified time',{**src,'time':tm},['source','time']),tool('get_current_video','Sampled current clip URL and recently archived video manifest',{**src,'seconds':num},['source']),tool('search_memory','Hybrid semantic/lexical search',{'source':st,'q':st,'start':tm,'end':tm},['q']),tool('reanalyze_period','Reanalyze stored frames, maximum 30 seconds',{**rg,'instruction':st},['source','start','end'])]
+        tool('list_sources','List current sources and health',{},[]),tool('get_current_scene','Cached current scene, including age and capture status',src,['source']),tool('get_current_image','Latest camera JPEG (image content)',src,['source']),tool('observe_scene','Analyze recent frames on demand',{**src,'instruction':st},['source']),tool('get_scene_at','Retrieve observations covering a time',{**src,'time':tm},['source','time']),tool('get_recent_activity','Recent observations',{**src,'seconds':num},['source']),tool('get_image_at','Archived image at time, representative if no motion video',{**src,'time':tm},['source','time']),tool('get_video_range','Video manifest with time offsets and missing intervals',rg,['source','start','end']),tool('get_video_at','Saved clip covering specified time',{**src,'time':tm},['source','time']),tool('get_current_video','Sampled current clip URL and recently archived video manifest',{**src,'seconds':num},['source']),tool('search_memory','Hybrid semantic/lexical search',{'source':st,'q':st,'start':tm,'end':tm,'mode':{'type':'string','enum':['lexical','semantic','hybrid']},'limit':{'type':'integer','minimum':1,'maximum':100},'min_similarity':{'type':'number','minimum':-1,'maximum':1}},['q']),tool('reanalyze_period','Reanalyze stored frames, maximum 30 seconds',{**rg,'instruction':st},['source','start','end'])]
     def call(n,a,base):
         if not isinstance(a,dict):raise ValueError('Invalid arguments')
         spec=next((t for t in names if t['name']==n),None)
@@ -461,7 +490,7 @@ def create_app(config_path=None,data_dir=None):
                 if 'url' in part:part['url']=signed_url(base,part['url'])
             return result
         if n=='search_memory':
-            l,r=bounds(a.get('start',0),a.get('end',now+1));return scoped_search(str(a['q'])[:1000],s,l,r,20)
+            l,r=bounds(a.get('start',0),a.get('end',now+1));return scoped_search(str(a['q'])[:1000],s,l,r,min(100,max(1,int(a.get('limit',20)))),a.get('mode','hybrid'),a.get('min_similarity'))
         if n=='reanalyze_period':
             result=reanalyze(s,a['start'],a['end'],str(a.get('instruction',''))[:4000])
             for part in result['coverage']['parts']:

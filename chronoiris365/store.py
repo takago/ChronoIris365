@@ -164,21 +164,27 @@ class Store:
         arr=array("f",vec); norm=math.sqrt(sum(x*x for x in arr))
         if not math.isfinite(norm) or norm==0: raise ValueError('invalid embedding')
         with self.db() as c: c.execute('INSERT OR REPLACE INTO embeddings SELECT id,?,? FROM observations WHERE id=?',(model,array("f",(x/norm for x in arr)).tobytes(),oid))
-    def search(self,q,source,start,end,limit,vector=None,model=None,allowed=None):
+    def embedding_counts(self,model):
+        with self.db() as c:
+            total,indexed=c.execute('SELECT COUNT(*),COUNT(e.obs_id) FROM observations o LEFT JOIN embeddings e ON o.id=e.obs_id AND e.model=?',(model,)).fetchone()
+        return {'total':total,'indexed':indexed,'pending':total-indexed}
+    def clear_embeddings(self,model):
+        with self.db() as c:return c.execute('DELETE FROM embeddings WHERE model=?',(model,)).rowcount
+    def search(self,q,source,start,end,limit,vector=None,model=None,allowed=None,mode='hybrid',min_similarity=None):
         # Reciprocal rank fusion. SQLite trigram works for Japanese without spaces.
-        ranks={}; sqlfilter='o.end>? AND o.start<? AND (? IS NULL OR o.source=?)'; params=(start,end,source,source)
+        ranks={}; lexical_ranks={}; semantic_ranks={}; similarities={}; sqlfilter='o.end>? AND o.start<? AND (? IS NULL OR o.source=?)'; params=(start,end,source,source)
         extra,scope_params=self.scope(allowed,'o.source');sqlfilter+=extra;params+=scope_params
         with self.db() as c:
             lex=[]
-            if self.fts and len(q)>=3:
+            if mode!='semantic' and self.fts and len(q)>=3:
                 terms=[t for t in q.split() if len(t)>=3] or [q]
                 expr=' OR '.join('"'+t.replace('"','""')+'"' for t in terms[:12])
                 try: lex=[r[0] for r in c.execute('SELECT o.id FROM obs_fts JOIN observations o ON o.id=obs_fts.rowid WHERE obs_fts MATCH ? AND '+sqlfilter+' ORDER BY bm25(obs_fts) LIMIT 200',(expr,*params))]
                 except sqlite3.OperationalError: pass
-            if not lex:
+            if mode!='semantic' and not lex:
                 lex=[r[0] for r in c.execute('SELECT o.id FROM observations o WHERE '+sqlfilter+' AND instr(lower(o.detail),lower(?))>0 ORDER BY o.end DESC LIMIT 200',(*params,q))]
-            for i,oid in enumerate(lex):ranks[oid]=1/(60+i+1)
-            if vector is not None:
+            for i,oid in enumerate(lex):lexical_ranks[oid]=i+1;ranks[oid]=1/(60+i+1)
+            if vector is not None and mode!='lexical':
                 import heapq
                 v=array("f",vector); norm=math.sqrt(sum(x*x for x in v))
                 if math.isfinite(norm) and norm>0:
@@ -188,11 +194,17 @@ class Store:
                         for r in batch:
                             a=array('f'); a.frombytes(r['vec'])
                             if len(a)!=len(v):continue
-                            item=(sum(x*y for x,y in zip(a,v)),r['obs_id'])
+                            score=max(-1.,min(1.,sum(x*y for x,y in zip(a,v))));oid=r['obs_id']
+                            if oid in lexical_ranks:similarities[oid]=score
+                            if min_similarity is not None and score<min_similarity:continue
+                            item=(score,oid)
                             if len(heap)<200:heapq.heappush(heap,item)
                             elif item>heap[0]:heapq.heapreplace(heap,item)
-                    for i,(_,oid) in enumerate(sorted(heap,reverse=True)):ranks[oid]=ranks.get(oid,0)+1/(60+i+1)
+                    for i,(score,oid) in enumerate(sorted(heap,reverse=True)):
+                        semantic_ranks[oid]=i+1;similarities[oid]=score;ranks[oid]=ranks.get(oid,0)+1/(60+i+1)
+            if min_similarity is not None:
+                ranks={oid:score for oid,score in ranks.items() if oid in similarities and similarities[oid]>=min_similarity}
             out=[]
             for oid in sorted(ranks,key=ranks.get,reverse=True)[:limit]:
-                r=c.execute('SELECT * FROM observations WHERE id=?',(oid,)).fetchone(); out.append({**self.obs(r),'score':ranks[oid]})
+                r=c.execute('SELECT * FROM observations WHERE id=?',(oid,)).fetchone(); out.append({**self.obs(r),'score':ranks[oid],'semantic_score':similarities.get(oid),'lexical_rank':lexical_ranks.get(oid),'semantic_rank':semantic_ranks.get(oid),'lexical_score':1/(60+lexical_ranks[oid]) if oid in lexical_ranks else None})
             return out

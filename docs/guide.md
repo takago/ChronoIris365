@@ -15,7 +15,7 @@ Linux Mint 22.3 / Ubuntu系を想定しています．Python 3.11以降，FFmpeg
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv ffmpeg
-unzip ChronoIris365-v0.3.9.zip
+unzip ChronoIris365-v0.3.12.zip
 cd ChronoIris365
 ./install.sh --server
 ~/.local/bin/chronoiris365-server
@@ -383,7 +383,7 @@ v0.2.1の継承テストの確認範囲：設定の保存，SQLite・全文/ベ�
 
 v0.2.1では利用者ごとのソース一覧・REST/MCP・直接メディア取得・横断検索・キー失効・アーカイブのアクセス規則・ライブ専用モードの自動テストを追加しました．自動テスト13件と，Clientの模擬FFmpeg送信開始・一括停止・停止設定の永続化のHTTP確認を実施しました．WebUIのJavaScript構文とAPIのHTTPテストを実施しています．実ブラウザでの画面操作は未検証です．
 
-未検証・今後の開発：実機カメラ/RTSP/X11，実際のQwen系VLM・Gatewayとの接続，実機での24時間以上の耐久試験，車載電源断への耐性．日本語意味検索の大規模性能，複数カメラの実用台数，VLMの認識精度は未評価．EmbeddingはSQLite内で全候補を走査する方式であり，長期記録が非常に大きくなる場合は近似近傍索引が必要です．自動階層要約・GPS・音声・長時間の動画連結出力・SSIMは初期版の対象外です．Serverの再エンコードはCPUのlibx264を使用します．Clientは任意エンコーダを指定できますが実機未検証です．ベンチマーク機能は意図的に含めていません．
+未検証・今後の開発：実機カメラ/RTSP/X11，実際のQwen系VLM・Gatewayとの接続，実機での24時間以上の耐久試験，車載電源断への耐性．日本語意味検索の大規模性能，複数カメラの実用台数，VLMの認識精度は未評価．EmbeddingはSQLite内で全候補を走査する方式であり，長期記録が非常に大きくなる場合は近似近傍索引が必要です．自動階層要約・GPS・音声認識・長時間の動画連結出力・SSIMは初期版の対象外です．Serverの再エンコードはCPUのlibx264を使用します．Clientは任意エンコーダを指定できますが実機未検証です．ベンチマーク機能は意図的に含めていません．
 
 本プロジェクトは [MIT License](../LICENSE) で公開します．外部依存ソフトウェアにはそれぞれのライセンスが適用されます．
 
@@ -504,3 +504,34 @@ FFmpegの `drawtext`（fontconfig対応）とSansフォントが必要です．U
 表示時刻はクライアントでのフィルタ処理時刻であり，厳密なセンサー露光時刻ではありません．NTP等で送信元の時計を同期してください．ServerのDB時刻やMCPの時刻は変更しません．Serverに直接接続されたカメラや外部FFmpegからの送信には自動適用されません．日時の変化が適応型認識や動体判定に影響する可能性があります．
 
 更新時はDesktopを明示的に終了し，`./install.sh --desktop` を実行してください．Headlessの常駐運用は `./install.sh --headless --service` で更新します．
+
+### Desktop Clientの終了操作（v0.3.10）
+
+設定ウィンドウ内の「終了」ボタンを削除しました．ウィンドウを閉じてもトレイに常駐し，送信は継続します．アプリを完全に終了する場合はトレイメニューの「終了（送信も停止）」を選択してください．
+
+
+### 音声付きの映像送信・録画（v0.3.11）
+
+Desktop ClientとHeadless Clientでは「音声も送信する（録音）」を有効にすると，PulseAudioまたはPipeWireのPulseAudio互換入力から音声を取得し，映像とともに送信します．初期値はOFFで，プレビュー専用モードではマイクを開きません．`default` はシステムの既定入力を使用します．入力デバイス一覧は `pactl` で取得し，手入力も可能です（再生音のmonitor入力も選択できます）．
+
+```bash
+sudo apt install pulseaudio-utils
+ffmpeg -devices | grep pulse
+pactl list short sources
+```
+
+Serverの「設定 → 映像ソース → 編集 → 認識と記憶」で「映像の保存」と「音声も保存する」を有効にし，反映・すべて保存を実行してください．音声保存の初期値はOFFです．RTSPや動画ファイル等の入力にも適用されます．入力に音声がない場合は従来どおり映像のみ保存します．音声はAAC / 64 kbps / 48 kHz / monoで保存し，映像のストリームコピーは維持できます．録画済みファイルは変更しません．タイムラインの動画プレーヤーで音声付きの記録を再生できます（ブラウザの音量設定に依存）．
+
+Clientの設定キーは `audio_enabled`（bool，既定false），`audio_device`（文字列，既定 `default`）です．Serverのソース設定は `record_audio`（bool，既定false）です．Headless Clientの音声入力は別のPulseAudio入力であり，入力動画に元々含まれる音声を転送する設定ではありません．単一RTPストリームを使う場合は `rtp_mpegts` が必要です．SRTは従来どおりMPEG-TSを使用します．
+
+VLMへのJPEG列・生成MP4および保存映像の再認識には音声を含めません．ASRは行いません．音声だけで動体検知や録画保持の判定は行わないため，ハイブリッド保存で破棄された区間の音声も残りません．全区間の音声を残すには連続保存を選んでください．保存動画へのアクセス権限は音声にも適用されます．録音対象者の同意とネットワークの暗号化に配慮してください．
+
+音声保存は64 kbpsで1日約0.69 GBの追加容量が目安です（連続保存，コンテナ等のオーバーヘッドを除く）．実マイク，GTK3画面，実機間SRT通信，ブラウザでの音声再生は未検証です．
+
+### RAG検索・Embedding管理（v0.3.12）
+
+`GET /api/search` および MCP `search_memory` は `mode`（`lexical` / `semantic` / `hybrid`，既定 `hybrid`），`limit`（1～100，REST既定30，MCP既定20），`min_similarity`（任意，-1～1）を受け付けます．全文検索では下限を指定できません．下限指定時は類似度不明の記録も除外します．意味検索が利用できない場合，意味検索または閾値指定では結果なし，閾値なしのハイブリッドでは全文検索へフォールバックします．各検索方式の候補は最大200件です．
+
+結果の `score` は RRF（各検索順位について 1/(60+順位) の和），`semantic_score` はコサイン類似度（不明時 null），`lexical_rank` / `semantic_rank` は各候補順位，`lexical_score` は全文検索のRRF寄与です．`elapsed_seconds` は検索処理時間です．スコアは確率ではありません．
+
+管理者専用 API：`GET /api/embedding/progress`（件数），`POST /api/embedding/probe`（保存済み設定で3文をベクトル化），`POST /api/embedding/rebuild`（現在のモデルのベクトルのみ削除して再生成）．再構築はバッチ処理中には409を返します．少し時間を置いて再試行してください．既存の認識記録・動画は維持します．

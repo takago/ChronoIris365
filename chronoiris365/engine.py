@@ -270,7 +270,7 @@ class Camera:
 
 class Manager:
     def __init__(self,config,store):
-        self.config=config;self.store=store;self.cameras={};self.lock=threading.RLock();self.vision_lock=threading.Lock();self.vision_counts={};self.vision_condition=threading.Condition();self.stop=threading.Event();self.started=time.time();self.embedding_status='disabled';self.threads=[]
+        self.config=config;self.store=store;self.cameras={};self.lock=threading.RLock();self.vision_lock=threading.Lock();self.vision_counts={};self.vision_condition=threading.Condition();self.stop=threading.Event();self.started=time.time();self.embedding_status='disabled';self.embedding_lock=threading.Lock();self.embedding_model_key=None;self.embedding_model_url=None;self.threads=[]
     @contextlib.contextmanager
     def vision_slot(self,key,limit):
         with self.vision_condition:
@@ -311,12 +311,16 @@ class Manager:
         while not self.stop.is_set():
             e=self.config.get().embedding
             try:
-                if not e.enabled:self.embedding_status='disabled';self.stop.wait(3);continue
-                model=get_model(e);key=embedding_key(e,model);batch=self.store.pending_embeddings(key)
-                if not batch:self.embedding_status='up to date';self.stop.wait(3);continue
-                vecs=embed(e,[r['scene']+' '+r['changes']+' '+r['detail'] for r in batch],model)
-                for r,v in zip(batch,vecs,strict=True):self.store.put_embedding(r['id'],key,v)
-                self.embedding_status='indexing'
+                if not e.enabled:self.embedding_model_key=None;self.embedding_model_url=None;self.embedding_status='disabled';self.stop.wait(3);continue
+                model=get_model(e);key=embedding_key(e,model);self.embedding_model_key=key;self.embedding_model_url=e.url
+                with self.embedding_lock:
+                    batch=self.store.pending_embeddings(key)
+                    if batch:
+                        self.embedding_status='indexing'
+                        vecs=embed(e,[r['scene']+' '+r['changes']+' '+r['detail'] for r in batch],model)
+                        for r,v in zip(batch,vecs,strict=True):self.store.put_embedding(r['id'],key,v)
+                    else:self.embedding_status='up to date'
+                if not batch:self.stop.wait(3)
             except Exception as ex:self.embedding_status='error: '+str(ex)[:300];self.stop.wait(10)
     def maintenance(self):
         while not self.stop.wait(10):
@@ -326,12 +330,22 @@ class Manager:
     def status(self):
         with self.lock:cams=[c.status() for c in self.cameras.values()]
         return {'started':self.started,'now':time.time(),'storage_bytes':self.store.size(),'embedding':self.embedding_status,'cameras':cams,'ffmpeg':capabilities(),'vlm_inflight':dict(self.vision_counts)}
-    def search(self,q,source,start,end,limit,allowed=None):
-        e=self.config.get().embedding;v=None;key=None;warning=None
-        if e.enabled:
-            try:model=get_model(e);key=embedding_key(e,model);v=embed(e,[q],model)[0]
-            except Exception as ex:warning='Embedding unavailable; lexical only: '+str(ex)[:200]
-        return {'results':self.store.search(q,source,start,end,limit,v,key,allowed),'method':'hybrid' if v is not None else 'lexical','warning':warning}
+    def search(self,q,source,start,end,limit,allowed=None,mode='hybrid',min_similarity=None):
+        started=time.monotonic();e=self.config.get().embedding;v=None;key=None;warning=None
+        if mode not in ('lexical','semantic','hybrid'):raise ValueError('Unknown search mode')
+        if min_similarity is not None and (not math.isfinite(min_similarity) or not -1<=min_similarity<=1 or mode=='lexical'):raise ValueError('Invalid similarity threshold')
+        if mode!='lexical':
+            if e.enabled:
+                try:
+                    model=get_model(e);key=embedding_key(e,model);v=embed(e,[q],model)[0]
+                    if not v or not all(math.isfinite(x) for x in v) or not any(v):raise ValueError('Invalid query embedding')
+                except Exception as ex:v=None;warning='Embedding unavailable: '+str(ex)[:200]
+            else:warning='Embedding disabled'
+        method=mode if v is not None or mode=='lexical' else 'lexical'
+        if v is None and (mode=='semantic' or min_similarity is not None):
+            results=[];method='unavailable'
+        else:results=self.store.search(q,source,start,end,limit,v,key,allowed,mode=method,min_similarity=min_similarity)
+        return {'results':results,'method':method,'warning':warning,'elapsed_seconds':time.monotonic()-started}
     def frames(self,source):
         with self.lock:cam=self.cameras.get(source)
         if not cam:return []

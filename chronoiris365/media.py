@@ -34,7 +34,9 @@ def capture_command(src,p,target,folder=None):
     caps=capabilities(); a=['ffmpeg','-hide_banner','-nostdin','-loglevel','warning','-filter_threads','1','-y']+input_args(src,p)
     if folder is not None:
         copy=src.archive_codec=='copy' or (src.archive_codec=='auto' and src.kind in ('rtsp','network') and src.uri.lower().startswith(('rtsp://','srt://','udp://','rtp://')))
-        a+=['-map','0:v:0','-an','-sn','-dn']
+        a+=['-map','0:v:0','-sn','-dn']
+        if src.record_audio:a+=['-map','0:a:0?','-c:a','aac','-b:a','64k','-ar','48000','-ac','1']
+        else:a+=['-an']
         if copy:a+=['-c:v','copy']
         else:
             if not caps['libx264']:raise RuntimeError('libx264 unavailable; choose copy for compatible compressed sources')

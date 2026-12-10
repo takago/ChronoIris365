@@ -35,6 +35,7 @@ class Source(BaseModel):
     enabled: bool = True
     recognize: bool = True
     record: bool = True
+    record_audio: bool = False  # opt-in, archive only
     remember: bool = True  # false: current recognition in RAM only
     label: str = 'Camera 01'
     vlm_id: str = 'default'

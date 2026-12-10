@@ -53,3 +53,11 @@ def test_low_latency_and_command_modes(tmp_path):
     p=tmp_path/'old.json'; p.write_text(json.dumps({'fps':15})); assert load_settings(p)['low_latency'] is True
     save_settings(p,{**cfg,'low_latency':False}); assert load_settings(p)['low_latency'] is False
     assert '-muxdelay' not in build_command({**cfg,'url':'rtp://127.0.0.1:9001'},True)
+
+
+def test_quit_only_in_tray():
+    source=(Path(__file__).resolve().parents[1]/'client'/'chronoiris365_desktop.py').read_text()
+    assert "Gtk.Button(label='終了')" not in source
+    assert 'quitbtn' not in source
+    assert "item('終了（送信も停止）',shutdown)" in source
+    assert "win.connect('delete-event',close_window)" in source

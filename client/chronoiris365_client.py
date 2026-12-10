@@ -5,7 +5,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-DEFAULT={'sources':{'camera1':{'enabled':False,'label':'内蔵カメラ','ui':{'kind':'camera','uri':'/dev/video0','width':1280,'height':720,'fps':15,'protocol':'srt','host':'server','port':9001},'input_args':'-f v4l2 -framerate 15 -video_size 1280x720 -i /dev/video0','destination':'srt://server:9001?mode=caller','encoder':'libx264','timestamp_overlay':True,'bitrate':'1M','extra_args':'','format':'mpegts'}}}
+DEFAULT={'sources':{'camera1':{'enabled':False,'label':'内蔵カメラ','ui':{'kind':'camera','uri':'/dev/video0','width':1280,'height':720,'fps':15,'protocol':'srt','host':'server','port':9001},'input_args':'-f v4l2 -framerate 15 -video_size 1280x720 -i /dev/video0','destination':'srt://server:9001?mode=caller','encoder':'libx264','timestamp_overlay':True,'audio_enabled':False,'audio_device':'default','bitrate':'1M','extra_args':'','format':'mpegts'}}}
 # Use the sender's local wall clock at filter time, not the receiver's clock.
 # FFmpeg needs drawtext (with fontconfig) and an installed Sans font.
 TIMESTAMP_FILTER = r"drawtext=font=Sans:text='%{localtime\:%Y-%m-%d %H\\\:%M\\\:%S}':x=w-tw-max(4\,h*0.015):y=h-th-max(4\,h*0.015):fontsize=max(8\,min(h*0.025\,w/14)):fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=3"
@@ -30,6 +30,25 @@ def output_options(s, enc):
     else:extra+=['-vf',TIMESTAMP_FILTER]
     return extra
 
+def audio_sources():
+    result=[{'id':'default','label':'デフォルトのマイク'}]
+    try:
+        p=subprocess.run(['pactl','-f','json','list','sources'],capture_output=True,text=True,timeout=3,check=True)
+        for item in json.loads(p.stdout):
+            name=item.get('name')
+            if name and name!='default':result.append({'id':name,'label':item.get('description') or name})
+    except (OSError,subprocess.SubprocessError,ValueError,TypeError):pass
+    return result
+
+
+def audio_settings(s):
+    enabled=s.get('audio_enabled',False); device=s.get('audio_device','default')
+    if not isinstance(enabled,bool):raise ValueError('音声送信の設定が不正です')
+    if not isinstance(device,str) or not device.strip() or len(device)>512 or any(ord(c)<32 for c in device) or device.startswith('-'):
+        raise ValueError('音声入力デバイスが不正です')
+    return enabled,device
+
+
 def command(s):
     args=shlex.split(s['input_args'],posix=True)
     if args.count('-i')!=1 or args[-2:-1]!=['-i']:raise ValueError('input_args must end with one -i INPUT')
@@ -37,7 +56,14 @@ def command(s):
     if urlsplit(dest).scheme not in ('srt','udp','rtp','rtmp','rtmps','rtsp','tcp'):raise ValueError('unsupported destination protocol')
     if fmt not in ('mpegts','rtp','rtp_mpegts','flv','rtsp'):raise ValueError('unsupported output format')
     if not re.fullmatch(r'[A-Za-z0-9_]+',enc):raise ValueError('invalid encoder')
-    a=['ffmpeg','-hide_banner','-nostdin','-loglevel','warning','-progress','pipe:1','-nostats']+args+['-map','0:v:0','-an','-c:v',enc]
+    audio,device=audio_settings(s)
+    if audio and fmt=='rtp':raise ValueError('音声付きRTPには rtp_mpegts を指定してください')
+    a=['ffmpeg','-hide_banner','-nostdin','-loglevel','warning','-progress','pipe:1','-nostats']+(['-thread_queue_size','64'] if audio else [])+args
+    if audio:a+=['-thread_queue_size','512','-f','pulse','-i',device]
+    a+=['-map','0:v:0']
+    if audio:a+=['-map','1:a:0','-c:a','aac','-b:a','64k','-ar','48000','-ac','1']
+    else:a+=['-an']
+    a+=['-c:v',enc]
     if enc!='copy':
         a+=['-b:v',s.get('bitrate','2M')]
         if enc=='libx264':a+=['-preset','veryfast','-tune','zerolatency','-pix_fmt','yuv420p','-g','30']
@@ -113,7 +139,7 @@ def capabilities():
         out=subprocess.run(['ffmpeg','-hide_banner','-encoders'],capture_output=True,text=True,timeout=5).stdout
         encoders=[x.split()[1] for x in out.splitlines() if re.match(r'^\s*V[.A-Z]{5}\s+\w+',x)]
     except (OSError,subprocess.TimeoutExpired): encoders=[]
-    return {'cameras':cameras,'encoders':encoders}
+    return {'cameras':cameras,'encoders':encoders,'audio_sources':audio_sources()}
 
 UI=Path(__file__).resolve().parent/'static'
 
