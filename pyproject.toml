@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "chronoiris365"
-version = "0.3.0"
+version = "0.3.5"
 description = "Persistent vision and memory for AI agents"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}

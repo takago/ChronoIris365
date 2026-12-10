@@ -6,7 +6,7 @@ Persistent AI Vision and Memory System
 
 ChronoIris365は，現在の状況を低遅延で取得し，過去の映像と認識結果を時刻に基づいて検索・再生・再認識できる，独立型の視覚記憶サービスです．FusionVRMやOpenAI-Compat-Gatewayと連携できますが，それらを起動していなくても単独で動作します．
 
-開発版 **v0.2.9**．ServerはLinux専用です．ClientはLinuxを初期対応とします．ベンチマーク機能は含みません．
+ServerはLinux専用です．ClientはLinuxを初期対応とします．ベンチマーク機能は含みません．
 
 ## 1．インストール
 
@@ -180,7 +180,7 @@ Clientは映像取得・送信とFFmpegの監視を担当し，Serverとは独�
 python3 client/chronoiris365_client.py
 ```
 
-`http://127.0.0.1:8767/` の軽量WebUIでJSON設定を編集します．送信先URIと `input_args` を指定し，`enabled` を `true` にしてください．FFmpegコマンド表示・自動再起動・複数入力送信に対応します．初期状態では送信しません．設定は `~/.config/chronoiris365-client/config.json` に保存します．GUI不要なら `--no-ui`，コマンドだけ出すには `--print-commands`．
+`http://127.0.0.1:8767/` のWebUIで映像ソース追加・編集フォームを開き，入力種別，解像度，FPS，送信先，エンコーダ，ビットレートを設定します．スライドスイッチで送信を開始・停止します．既存の入力オプションはカスタム入力として編集できます．FFmpegコマンド表示・自動再起動・複数入力送信に対応します．初期状態では送信しません．設定は `~/.config/chronoiris365-client/config.json` に保存します．GUI不要なら `--no-ui`，コマンドだけ出すには `--print-commands`．
 
 ```bash
 ./install.sh --client --service
@@ -197,7 +197,7 @@ ffmpeg -f v4l2 -framerate 15 -video_size 1280x720 -i /dev/video0 \
   -f mpegts 'srt://SERVER:9001?mode=caller'
 ```
 
-専用Clientは不要です．一般的なFFmpeg/GStreamer/RTSPカメラも接続できます．SRTは両端で利用可能なビルドが必要です．RTP（SDPを別途用意），UDP等も選択できます．ハードウェアエンコーダはClientの `encoder` と `extra_args` で指定できますが，機種固有の設定と実機検証が必要です．自動検出やClientローカル録画は未実装です．
+専用Clientは不要です．一般的なFFmpeg/GStreamer/RTSPカメラも接続できます．SRTは両端で利用可能なビルドが必要です．RTP（SDPを別途用意），UDP等も選択できます．ハードウェアエンコーダはClientの `encoder` と `extra_args` で指定できますが，機種固有の設定と実機検証が必要です．カメラデバイスとFFmpeg搭載エンコーダの候補を表示します．カメラごとの対応解像度・FPSの自動取得やClientローカル録画は未実装です．
 
 リモートの管理画面を公開する場合はServerの `CHRONOIRIS365_TOKEN`，Clientの `CHRONOIRIS365_CLIENT_TOKEN` を設定し，VPNやHTTPSを使用してください．ClientのBasic認証ユーザ名は `admin`，Serverの管理者は `chronoiris365` です．Serverの一般利用者は登録された利用者IDを使います．SRTの暗号化は送受信両端のURIの設定を合わせます．初期状態のSRT送信例は暗号化なしです．
 
@@ -411,3 +411,23 @@ MCPツール `get_video_at` / `get_video_range` / `get_current_video` の保存�
 ### v0.2.9 設定操作
 
 新規ソース・VLM・プロファイル・利用者のIDはランダムな一意候補を自動生成する．必要なら新規登録ダイアログの詳細で編集できる．既存IDは維持する．アーカイブのあるソースIDをWebUIで新規登録に再利用できないようにした．保存済みソースの一覧にある映像取得スイッチはその項目のみ即時保存する．他の未保存設定は保持される．FFmpegへの実際の反映は非同期で，停止直後も処理中の認識が終了するまで時間を要する場合がある．新規ソース・編集ダイアログ内の設定は従来どおり全体保存が必要．新規設定のStationaryは認識1 FPS（録画FPSは変更しない）．
+
+
+### Desktop Client（Linuxデスクトップ）
+
+ノートPCなどでは独立したGTK3アプリを使用できます．systemdやHeadless Clientは不要です．
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 ffmpeg
+./install.sh --desktop
+/usr/bin/python3 client/chronoiris365_desktop.py
+```
+
+アプリケーションメニューの「ChronoIris365 Desktop Client」からも起動できます．送信先URL（初期値：`srt://127.0.0.1:9001?mode=caller`，実際の受信サーバに変更），カメラ，解像度，FPS，ビットレートを指定し，送信開始を押します．プレビュー開始はローカル表示のみで送信しません．送信中は同一FFmpegプロセスからプレビューを生成します．設定保存先は `~/.config/chronoiris365-desktop/config.json` です（Headlessとは独立，ファイル権限0600）．起動時には必ず停止状態です．URLは常に表示され，有効な設定変更は自動保存されます．ウィンドウの閉じるボタンや最小化ではトレイに常駐し，送信を継続します．停止または明示的な終了操作でFFmpegを終了します．切断時は送信を再試行します．トレイメニューから画面を開く，送信開始，停止，終了が可能です．ログイン時の自動起動は任意（`--tray-autostart`）です．
+
+低遅延モードは初期状態でONで，設定とともに保存されます．カメラ・X11入力に `-fflags +nobuffer -flags +low_delay`，送信出力に `-bf 0 -flags +low_delay -flush_packets 1` を追加し，MPEG-TSでは `-muxdelay 0` も指定します．テストパターン入力には入力側の低遅延フラグを付けません．キーフレーム間隔はFPSと同じ値（約1秒）です．相性問題がある場合は低遅延モードをOFFにできます．Serverの受信設定は変更していません．
+
+「FFmpegコマンド」を展開すると，送信＋プレビュー，送信専用，プレビュー専用のコマンドを表示・コピーできます．送信＋プレビューは実行時と同じ引数です（標準出力はJPEGバイナリ）．URLに含む認証情報も表示・コピーされるため，共有時は注意してください．
+
+SRTの暗号化なしの例は信頼できるLAN向けです．旧Headlessサービスが同じカメラを使っている場合は先に停止してください．デスクトップキャプチャはX11のみ．カメラの対応解像度・FPSは手動で選択します．GTK/AppIndicatorの表示はデスクトップ環境に依存します．
+

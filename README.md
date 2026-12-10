@@ -72,6 +72,8 @@ cd ChronoIris365
 ./install.sh --server
 ```
 
+引数なしで `./install.sh` を端末から実行すると，Server / Desktop Client / Headless Client / Allの選択とsystemd登録を対話的に行えます．自動化では `--server`，`--desktop`，`--headless`，`--all` と `--service`（Desktop単体には不要） を指定します．
+
 ### 2. デモを試す
 
 カメラやVLMを用意せずにWebUIと視覚記憶の基本動作を確認できます．
@@ -135,7 +137,7 @@ WebUIの「設定」で次の操作を行います．
 python3 client/chronoiris365_client.py
 ```
 
-Client WebUIは <http://127.0.0.1:8767/> です．
+Client WebUIは <http://127.0.0.1:8767/> です．「映像ソース追加」で入力種別，カメラ，解像度，FPS，送信先，エンコーダ，ビットレートを指定します．保存後，スライドスイッチで送信を開始します．新規ソースは停止状態です．一覧で送信状態，実効FPS，ビットレート，再接続回数，FFmpegログを確認できます．既存のカスタム入力は詳細設定で編集できます．エンコーダ一覧はFFmpegのビルド情報であり，ハードウェア動作を保証するものではありません．
 
 専用Clientを使用せず，FFmpegから直接送信することもできます．例えばServer側にNetwork入力 `srt://0.0.0.0:9001?mode=listener` を登録し，保存・有効化した後，送信元で次を実行します．
 
@@ -215,6 +217,25 @@ journalctl --user -u chronoiris365-server -f
 ```
 
 Clientも `./install.sh --client --service` でユーザサービスとして登録できます．
+
+### Desktop Client（Linuxデスクトップ）
+
+ノートPCなどでは独立したGTK3アプリを使用できます．systemdやHeadless Clientは不要です．
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 ffmpeg
+./install.sh --desktop
+/usr/bin/python3 client/chronoiris365_desktop.py
+```
+
+アプリケーションメニューの「ChronoIris365 Desktop Client」からも起動できます．送信先URL（初期値：`srt://127.0.0.1:9001?mode=caller`，実際の受信サーバに変更），カメラ，解像度，FPS，ビットレートを指定し，送信開始を押します．プレビュー開始はローカル表示のみで送信しません．送信中は同一FFmpegプロセスからプレビューを生成します．設定保存先は `~/.config/chronoiris365-desktop/config.json` です（Headlessとは独立，ファイル権限0600）．起動時には必ず停止状態です．URLは常に表示され，有効な設定変更は自動保存されます．ウィンドウの閉じるボタンや最小化ではトレイに常駐し，送信を継続します．停止または明示的な終了操作でFFmpegを終了します．切断時は送信を再試行します．トレイメニューから画面を開く，送信開始，停止，終了が可能です．ログイン時の自動起動は任意（`--tray-autostart`）です．
+
+低遅延モードは初期状態でONで，設定とともに保存されます．カメラ・X11入力に `-fflags +nobuffer -flags +low_delay`，送信出力に `-bf 0 -flags +low_delay -flush_packets 1` を追加し，MPEG-TSでは `-muxdelay 0` も指定します．テストパターン入力には入力側の低遅延フラグを付けません．キーフレーム間隔はFPSと同じ値（約1秒）です．相性問題がある場合は低遅延モードをOFFにできます．Serverの受信設定は変更していません．
+
+「FFmpegコマンド」を展開すると，送信＋プレビュー，送信専用，プレビュー専用のコマンドを表示・コピーできます．送信＋プレビューは実行時と同じ引数です（標準出力はJPEGバイナリ）．URLに含む認証情報も表示・コピーされるため，共有時は注意してください．
+
+SRTの暗号化なしの例は信頼できるLAN向けです．旧Headlessサービスが同じカメラを使っている場合は先に停止してください．デスクトップキャプチャはX11のみ．カメラの対応解像度・FPSは手動で選択します．GTK/AppIndicatorの表示はデスクトップ環境に依存します．
+
 
 ### プライバシーとセキュリティ
 
