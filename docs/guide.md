@@ -15,18 +15,42 @@ Linux Mint 22.3 / Ubuntu系を想定しています．Python 3.11以降，FFmpeg
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv ffmpeg
-unzip ChronoIris365-v0.2.9.zip
+unzip ChronoIris365-v0.3.7.zip
 cd ChronoIris365
 ./install.sh --server
-.venv/bin/python -m chronoiris365
+~/.local/bin/chronoiris365-server
 ```
 
 ブラウザで `http://127.0.0.1:8766/` を開きます．初期状態ではカメラを無効にしてあります（意図しない撮影を防ぐため）．設定画面で有効化してください．
 
+### インストール先とpip設定
+
+通常インストールでは配布ファイルを永続ディレクトリにコピーするため，`/tmp` から実行しても構いません．インストール完了後，展開元は削除できます．`sudo` なしで実行してください．
+
+| 内容 | 既定の場所 |
+| --- | --- |
+| Server本体・仮想環境 | `~/.local/share/chronoiris365-app/server/` |
+| Desktop Client | `~/.local/share/chronoiris365-app/desktop/` |
+| Headless Client | `~/.local/share/chronoiris365-app/headless/` |
+| 起動コマンド | `~/.local/bin/chronoiris365-server`，`chronoiris365-desktop`，`chronoiris365-client` |
+| Server設定・記録データ | 従来どおり `~/.config/chronoiris365/`，`~/.local/share/chronoiris365/` |
+
+プログラム配置は `XDG_DATA_HOME` に対応します．Client設定も従来の場所を使用します．pipは既定で設定ファイルとインデックス関連の環境変数を無効化し，公式PyPIを利用します．独自ミラーが必要な場合は `--use-pip-config` を指定してください．
+
+```bash
+./install.sh --server --service
+# 開発者用：ソースを直接参照（永続的な作業ディレクトリで実行）
+./install.sh --server --service --dev
+# 独自pip設定を使う場合
+./install.sh --server --service --use-pip-config
+```
+
+旧版のサービスを移行するには，配布元で `--service` を付けて再インストールしてください．サービス定義を新しいパスに更新し，自動起動が有効な場合は再起動します．独自に編集したサービス定義は事前にバックアップしてください．Desktop Clientはアプリを終了してから再インストールします．設定・記録データは削除しません．`--dev` の場合は展開元を削除しないでください．
+
 ### カメラ・VLMを用意する前に試す
 
 ```bash
-.venv/bin/python -m chronoiris365 --demo --port 8766
+~/.local/bin/chronoiris365-server --demo --port 8766
 ```
 
 `http://127.0.0.1:8766/` に接続します．動く図形を生成する模擬カメラと，明示的にデモと表示される模擬認識を使用します．実際のAIによる映像理解ではありません．デモ設定・データは通常の設定とは分離され，既定では `~/.cache/chronoiris365-demo/` に作られます．`--demo` と `--config` / `--data` は併用できません．
@@ -151,7 +175,7 @@ USB / RTSP / SRT / RTP / X11 / File
 Linux Mint 22.3（Ubuntu 24.04ベースのFFmpeg 6.1系）を互換性の目標とします．特定の最新FFmpegのみの機能は要求しません．実装試験はFFmpeg 7.1.5で実施し，6.1系での実機試験は未実施です．
 
 ```bash
-.venv/bin/python -m chronoiris365 --check-ffmpeg
+~/.local/bin/chronoiris365-server --check-ffmpeg
 ffmpeg -protocols
 ffmpeg -muxers
 ffmpeg -encoders
@@ -177,7 +201,7 @@ Clientは映像取得・送信とFFmpegの監視を担当し，Serverとは独�
 
 ```bash
 ./install.sh --client
-python3 client/chronoiris365_client.py
+~/.local/bin/chronoiris365-client
 ```
 
 `http://127.0.0.1:8767/` のWebUIで映像ソース追加・編集フォームを開き，入力種別，解像度，FPS，送信先，エンコーダ，ビットレートを設定します．スライドスイッチで送信を開始・停止します．既存の入力オプションはカスタム入力として編集できます．FFmpegコマンド表示・自動再起動・複数入力送信に対応します．初期状態では送信しません．設定は `~/.config/chronoiris365-client/config.json` に保存します．GUI不要なら `--no-ui`，コマンドだけ出すには `--print-commands`．
@@ -281,7 +305,7 @@ GatewayがMCP画像コンテンツや動画URLを会話モデルにどのよう�
 XDG設定対応．`CHRONOIRIS365_CONFIG` / `CHRONOIRIS365_DATA` 環境変数または `--config` / `--data` で変更できます．大容量ディスクを使用する例：
 
 ```bash
-.venv/bin/python -m chronoiris365 --data /path/to/large-disk/chronoiris365
+~/.local/bin/chronoiris365-server --data /path/to/large-disk/chronoiris365
 ```
 
 バックアップはサービスを停止後に設定ディレクトリとデータディレクトリ全体を保存してください．同じDB・設定ディレクトリに対して複数プロセスを同時に起動しないでください．DBはWALモードです．
@@ -350,6 +374,7 @@ Client WebUIの「撮影・送信制御」で各入力の送信を開始・停�
 ## 10．開発・検証状況
 
 ```bash
+./install.sh --server --dev
 .venv/bin/pip install pytest
 .venv/bin/python -m pytest -q tests
 ```
@@ -420,7 +445,7 @@ MCPツール `get_video_at` / `get_video_range` / `get_current_video` の保存�
 ```bash
 sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 ffmpeg
 ./install.sh --desktop
-/usr/bin/python3 client/chronoiris365_desktop.py
+~/.local/bin/chronoiris365-desktop
 ```
 
 アプリケーションメニューの「ChronoIris365 Desktop Client」からも起動できます．送信先URL（初期値：`srt://127.0.0.1:9001?mode=caller`，実際の受信サーバに変更），カメラ，解像度，FPS，ビットレートを指定し，送信開始を押します．プレビュー開始はローカル表示のみで送信しません．送信中は同一FFmpegプロセスからプレビューを生成します．設定保存先は `~/.config/chronoiris365-desktop/config.json` です（Headlessとは独立，ファイル権限0600）．起動時には必ず停止状態です．URLは常に表示され，有効な設定変更は自動保存されます．ウィンドウの閉じるボタンや最小化ではトレイに常駐し，送信を継続します．停止または明示的な終了操作でFFmpegを終了します．切断時は送信を再試行します．トレイメニューから画面を開く，送信開始，停止，終了が可能です．ログイン時の自動起動は任意（`--tray-autostart`）です．
@@ -430,4 +455,37 @@ sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 ffmpe
 「FFmpegコマンド」を展開すると，送信＋プレビュー，送信専用，プレビュー専用のコマンドを表示・コピーできます．送信＋プレビューは実行時と同じ引数です（標準出力はJPEGバイナリ）．URLに含む認証情報も表示・コピーされるため，共有時は注意してください．
 
 SRTの暗号化なしの例は信頼できるLAN向けです．旧Headlessサービスが同じカメラを使っている場合は先に停止してください．デスクトップキャプチャはX11のみ．カメラの対応解像度・FPSは手動で選択します．GTK/AppIndicatorの表示はデスクトップ環境に依存します．
+
+
+## アンインストールと記録管理
+
+### アンインストール
+
+配布元の `uninstall.sh` を使います．引数なしで対話形式，または以下のコマンドで対象を指定できます．
+
+```bash
+./uninstall.sh --server
+./uninstall.sh --desktop
+./uninstall.sh --headless
+./uninstall.sh --all
+```
+
+既定では設定と記録データを保持し，インストール済みプログラム，サービス定義，起動コマンド，アプリケーションメニューと自動起動設定だけを削除します．登録されたサービスは停止・無効化します．手動起動中のアプリは終了してから再実行してください．開発用のソースツリーやFFmpegなどのシステムパッケージは削除しません．
+
+`--purge-config` で対象の既定設定ファイルも削除，`--purge-data` でServerの既定データディレクトリ全体を削除します（復元不可）．`--yes` は確認を省略するため自動化時のみ慎重に使用してください．独自の `--config` / `--data` や環境変数で指定した保存先，デモのデータは削除しません．通常インストール後は各コンポーネントの配置先にも `uninstall.sh` がコピーされます．
+
+### ストレージ管理とソースの完全削除
+
+管理者のWebUIにある「ストレージ管理」から，動画・静止画・DBの使用容量，ソースごとの記録件数と容量，ディスク空き容量を確認できます．
+
+- ソース別の「映像のみ削除」：登録設定と認識結果・Embeddingを保持し，保存映像だけを削除します．
+- 「完全削除」：対象ソースの取得・認識ワーカーを停止してから，登録情報，アクセス規則，登録済み映像，認識結果，Embedding，全文検索索引，欠落・推定・最新確認情報を削除します．停止に時間がかかる場合は停止完了後に再実行してください．
+- 「アーカイブ済みソースを一括完全削除」：設定から解除済みのソースだけを対象とします．
+- 「期間指定の削除」：ソースと保存期間（24時間，7日，30日，90日より古い記録，任意の日時範囲，すべて）を選択します．認識結果も消すか選択できます．タイムラインでは選択映像を個別に削除できます．期間に重なる記録は分割せず記録単位で削除します．
+
+削除前に対象件数と記録上の容量を表示し確認します．保護済み映像は既定で除外し，完全削除の対象に保護済み映像がある場合は明示的に含めるまで実行しません．ファイル削除に失敗した場合は失敗件数を表示し，認識結果とソース登録を保持します（一部の映像削除は既に完了している可能性があります）．完全削除後は既存の署名付きメディアURLを無効化します．
+
+普段のソース選択欄ではアーカイブ済みソースを非表示にし，「アーカイブ済みを表示」で切り替えられます．全ソースの記憶検索とMCPでは，削除されていないアーカイブ記録は引き続きアクセス権に従って参照できます．アーカイブにしただけではデータは削除されません．
+
+削除はDBに登録済みの記録が対象です．異常終了時の未索引ファイルや `.spool/` の残留物，外部バックアップは自動削除しません．SQLiteは削除済みページを再利用するため，DBファイル自体のサイズが直ちに縮小するとは限りません．安全消去機能ではありません．大規模な削除前には必要に応じてServerを停止し，データディレクトリをバックアップしてください．
 

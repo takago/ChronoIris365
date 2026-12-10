@@ -21,6 +21,9 @@ class Store:
         self.root=Path(root); self.root.mkdir(parents=True,exist_ok=True); self.path=self.root/'memory.sqlite3'; self.media_root=self.root/'media'; self.media_root.mkdir(exist_ok=True)
         with self.db() as c:
             c.execute('PRAGMA journal_mode=WAL'); c.executescript(SCHEMA)
+            c.execute('CREATE TABLE IF NOT EXISTS id_sequence (name TEXT PRIMARY KEY, value INTEGER NOT NULL)')
+            for name in ('observations','media'):
+                c.execute(f'INSERT INTO id_sequence SELECT ?,COALESCE(MAX(id),0) FROM {name} WHERE 1 ON CONFLICT(name) DO UPDATE SET value=MAX(value,excluded.value)',(name,))
             try: c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS obs_fts USING fts5(text, tokenize='trigram')"); self.fts=True
             except sqlite3.OperationalError: self.fts=False
     @contextlib.contextmanager
@@ -30,10 +33,12 @@ class Store:
             yield c; c.commit()
         except: c.rollback(); raise
         finally: c.close()
+    def next_id(self,c,name):
+        return c.execute("UPDATE id_sequence SET value=value+1 WHERE name=? RETURNING value",(name,)).fetchone()[0]
     def observation(self,source,start,end,detail,model,profile,latency,kind='live'):
         scene=str(detail.get('current_scene','')); changes=str(detail.get('changes','')); raw=json.dumps(detail,ensure_ascii=False)
         with self.db() as c:
-            oid=c.execute('INSERT INTO observations(source,start,end,created,scene,changes,detail,model,profile,latency,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(source,start,end,time.time(),scene,changes,raw,model,json.dumps(profile,ensure_ascii=False),latency,kind)).lastrowid
+            oid=self.next_id(c,'observations'); c.execute('INSERT INTO observations(id,source,start,end,created,scene,changes,detail,model,profile,latency,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(oid,source,start,end,time.time(),scene,changes,raw,model,json.dumps(profile,ensure_ascii=False),latency,kind))
             if self.fts: c.execute('INSERT INTO obs_fts(rowid,text) VALUES(?,?)',(oid,scene+' '+changes+' '+raw))
             if kind=='live': c.execute('INSERT INTO checks VALUES(?,?,?,?) ON CONFLICT(source) DO UPDATE SET checked=MAX(checks.checked,excluded.checked),observation_id=excluded.observation_id,state=CASE WHEN excluded.checked>=checks.checked THEN excluded.state ELSE checks.state END',(source,end,oid,'recognized'))
         return oid
@@ -79,7 +84,8 @@ class Store:
         with self.db() as c: return [dict(r) for r in c.execute('SELECT * FROM gaps WHERE source=? AND end>? AND start<? ORDER BY start LIMIT ?',(source,start,end,limit))]
     def add_media(self,source,start,end,kind,path):
         p=Path(path); rel=p.relative_to(self.root).as_posix()
-        with self.db() as c: return c.execute('INSERT INTO media(source,start,end,kind,path,bytes) VALUES(?,?,?,?,?,?)',(source,start,end,kind,rel,p.stat().st_size)).lastrowid
+        with self.db() as c:
+            i=self.next_id(c,'media'); c.execute('INSERT INTO media(id,source,start,end,kind,path,bytes) VALUES(?,?,?,?,?,?,?)',(i,source,start,end,kind,rel,p.stat().st_size)); return i
     def media(self,source,start,end,limit=1000):
         with self.db() as c: return [dict(r) for r in c.execute('SELECT * FROM media WHERE source=? AND end>? AND start<? ORDER BY start LIMIT ?',(source,start,end,limit))]
     def media_id(self,i):
@@ -88,7 +94,7 @@ class Store:
     def protect(self,source,start,end,protect):
         with self.db() as c: return c.execute('UPDATE media SET protected=? WHERE source=? AND end>? AND start<?',(int(protect),source,start,end)).rowcount
     def known_sources(self):
-        with self.db() as c:return [r[0] for r in c.execute('SELECT source FROM media UNION SELECT source FROM observations UNION SELECT source FROM gaps')]
+        with self.db() as c:return [r[0] for r in c.execute('SELECT source FROM media UNION SELECT source FROM observations UNION SELECT source FROM gaps UNION SELECT source FROM checks UNION SELECT source FROM estimates')]
     def size(self):
         with self.db() as c: return c.execute('SELECT COALESCE(SUM(bytes),0) FROM media').fetchone()[0]
     def prune(self,days,cap,free):
@@ -96,6 +102,8 @@ class Store:
         total=self.size(); now=time.time(); removed=0
         while True:
             with self.db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                total=c.execute('SELECT COALESCE(SUM(bytes),0) FROM media').fetchone()[0]
                 r=c.execute('SELECT * FROM media WHERE protected=0 ORDER BY end LIMIT 1').fetchone()
                 if not r:break
                 if not ((days and r['end']<now-days*86400) or (cap and total>cap*1e9) or (free and shutil.disk_usage(self.root).free<free*1e9)):break
@@ -104,12 +112,58 @@ class Store:
                 c.execute('DELETE FROM media WHERE id=?',(r['id'],)); c.execute('INSERT INTO gaps(source,start,end,kind,reason) VALUES(?,?,?,?,?)',(r['source'],r['start'],r['end'],'archive','retention')); total-=r['bytes']; removed+=1
             if removed>=500:break
         return removed
+    def storage_summary(self):
+        import shutil
+        with self.db() as c:
+            media=[dict(r) for r in c.execute('SELECT source,kind,COUNT(*) AS count,SUM(bytes) AS bytes,SUM(protected!=0) AS protected FROM media GROUP BY source,kind')]
+            observations=[dict(r) for r in c.execute('SELECT source,COUNT(*) AS count FROM observations GROUP BY source')]
+        db_bytes=0
+        for p in self.root.glob('memory.sqlite3*'):
+            try:db_bytes+=p.stat().st_size
+            except FileNotFoundError:pass
+        return {'media':media,'observations':observations,'database_bytes':db_bytes,'disk_free_bytes':shutil.disk_usage(self.root).free}
+    def delete_records(self,sources,start,end,include_memory=False,include_protected=False,media_id=None,execute=False,complete=False):
+        # Whole records overlapping a range are selected; clips are never split.
+        where='source IN (SELECT value FROM json_each(?)) AND end>? AND start<?'
+        args=(json.dumps(sources),start,end)
+        mw=where+(' AND id=?' if media_id is not None else '')
+        ma=(*args,media_id) if media_id is not None else args
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            protected=c.execute('SELECT COUNT(*) FROM media WHERE '+mw+' AND protected!=0',ma).fetchone()[0]
+            if not include_protected:mw+=' AND protected=0'
+            rows=c.execute('SELECT * FROM media WHERE '+mw,ma).fetchall()
+            n=c.execute('SELECT COUNT(*) FROM observations WHERE '+where,args).fetchone()[0] if include_memory else 0
+            result={'media_count':len(rows),'bytes':sum(r['bytes'] for r in rows),'observation_count':n,'protected_count':protected,'failed':[]}
+            if not execute:return result
+            if complete and protected and not include_protected:raise ValueError('Protected media must be explicitly included for complete deletion')
+            for r in rows:
+                try:
+                    path=self.root/r['path']
+                    if not path.resolve().is_relative_to(self.media_root.resolve()):raise OSError('Media path outside archive')
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    result['failed'].append(r['id']);continue
+                c.execute('DELETE FROM media WHERE id=?',(r['id'],))
+            if result['failed']:
+                result['media_count']-=len(result['failed']); result['bytes']=sum(r['bytes'] for r in rows if r['id'] not in result['failed']);result['observation_count']=0
+                return result
+            if include_memory:
+                ids='SELECT id FROM observations WHERE '+where
+                if self.fts:c.execute('DELETE FROM obs_fts WHERE rowid IN ('+ids+')',args)
+                c.execute('DELETE FROM embeddings WHERE obs_id IN ('+ids+')',args)
+                c.execute('DELETE FROM estimates WHERE observation_id IN ('+ids+') OR ('+where+')',(*args,*args))
+                c.execute('DELETE FROM checks WHERE observation_id IN ('+ids+') OR (source IN (SELECT value FROM json_each(?)) AND checked>=? AND checked<?)',(*args,*args))
+                c.execute('DELETE FROM observations WHERE '+where,args)
+                c.execute('DELETE FROM gaps WHERE '+where,args)
+                if complete:c.execute('DELETE FROM checks WHERE source IN (SELECT value FROM json_each(?))',(args[0],))
+            return result
     def pending_embeddings(self,model,limit=16):
         with self.db() as c: return [dict(r) for r in c.execute('SELECT o.id,o.scene,o.changes,o.detail FROM observations o LEFT JOIN embeddings e ON o.id=e.obs_id AND e.model=? WHERE e.obs_id IS NULL ORDER BY o.id LIMIT ?',(model,limit))]
     def put_embedding(self,oid,model,vec):
         arr=array("f",vec); norm=math.sqrt(sum(x*x for x in arr))
         if not math.isfinite(norm) or norm==0: raise ValueError('invalid embedding')
-        with self.db() as c: c.execute('INSERT OR REPLACE INTO embeddings VALUES(?,?,?)',(oid,model,array("f",(x/norm for x in arr)).tobytes()))
+        with self.db() as c: c.execute('INSERT OR REPLACE INTO embeddings SELECT id,?,? FROM observations WHERE id=?',(model,array("f",(x/norm for x in arr)).tobytes(),oid))
     def search(self,q,source,start,end,limit,vector=None,model=None,allowed=None):
         # Reciprocal rank fusion. SQLite trigram works for Japanese without spaces.
         ranks={}; sqlfilter='o.end>? AND o.start<? AND (? IS NULL OR o.source=?)'; params=(start,end,source,source)

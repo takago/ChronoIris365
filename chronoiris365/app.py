@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit, urlencode, quote
-import hashlib, secrets
+import hashlib, secrets, threading
 from .tls import tls_verify
 from .media import extract,decode,capabilities
 from fastapi import FastAPI, HTTPException, Request, Query
@@ -43,6 +43,7 @@ def create_app(config_path=None,data_dir=None):
         mgr.start();yield;await asyncio.to_thread(mgr.shutdown)
     app=FastAPI(title='ChronoIris365',version=__version__,lifespan=lifespan,docs_url=None,redoc_url=None);app.state.manager=mgr;app.state.store=store
     principal=ContextVar('principal',default=None)
+    deletion_lock=threading.RLock()
     ADMIN='chronoiris365'
     def authenticate(request):
         settings=cfg.get();auth=request.headers.get('authorization','');uid=None;secret=''
@@ -184,6 +185,8 @@ def create_app(config_path=None,data_dir=None):
         if not frames:raise HTTPException(404,'Frame unavailable')
         return Response(frames[0],media_type='image/jpeg',headers={'X-ChronoIris365-Image-Kind':'video-frame-approximate','X-ChronoIris365-Timestamp':str(t)})
     def reanalyze(s,a,b,instruction):
+        with deletion_lock:return reanalyze_locked(s,a,b,instruction)
+    def reanalyze_locked(s,a,b,instruction):
         source_exists(s);a,b=bounds(a,b,30);settings=cfg.get();p=settings.profiles[settings.sources[s].profile] if s in settings.sources else next(iter(settings.profiles.values()));frames=[]
         for r in store.media(s,a,b):
             path=store.root/r['path']
@@ -223,7 +226,7 @@ def create_app(config_path=None,data_dir=None):
         if token and isinstance(body.get('users',{}),dict) and any(u.get('token')==token for u in body.get('users',{}).values() if isinstance(u,dict)):raise HTTPException(422,'User key duplicates active administrator token')
         nonlocal signing_key
         try:
-            with cfg.lock:
+            with deletion_lock, cfg.lock:
                 old=cfg.get();new=cfg.update(body)
                 if old.users!=new.users or old.source_access!=new.source_access or old.signed_media_ttl!=new.signed_media_ttl:
                     signing_key=secrets.token_bytes(32)
@@ -231,11 +234,57 @@ def create_app(config_path=None,data_dir=None):
         # Reconcile off the HTTP thread; maintenance will retry draining changed sources.
         import threading
         threading.Thread(target=mgr.reconcile,daemon=True).start();return {'ok':True,'network_restart_required':True,'config':cfg.public()}
+    @app.get('/api/storage')
+    def storage():
+        require_admin();return store.storage_summary()|{'sources':sources(),'max_storage_gb':cfg.get().max_storage_gb}
+    @app.post('/api/storage/delete')
+    def delete_storage(body:dict):
+        nonlocal signing_key
+        require_admin()
+        for key in ('execute','complete','include_memory','include_protected','archived_only'):
+            if key in body and type(body[key]) is not bool:raise HTTPException(422,'Boolean required: '+key)
+        execute=body.get('execute',False);complete=body.get('complete',False);memory=body.get('include_memory',False) or complete;protected=body.get('include_protected',False)
+        source=body.get('source');mid=body.get('media_id');archived=body.get('archived_only',False)
+        if source is not None and not isinstance(source,str):raise HTTPException(422,'Invalid source')
+        if mid is not None and (type(mid) is not int or mid<=0 or memory or archived):raise HTTPException(422,'Invalid media selection')
+        a,b=bounds(body.get('start',0),body.get('end',999999999999))
+        if complete and (a!=0 or b!=999999999999 or mid is not None or (source is None and not archived)):raise HTTPException(422,'Complete deletion requires a source or archived-only selection and all time')
+        if execute and body.get('confirm')!='DELETE':raise HTTPException(422,'Confirmation required')
+        with deletion_lock:
+            settings=cfg.get();known=set(store.known_sources())|set(settings.sources)
+            if source is not None and source not in known:raise HTTPException(404,'Unknown source')
+            if mid is not None:
+                row=store.media_id(mid)
+                if not row or (source is not None and row['source']!=source):raise HTTPException(404,'Unknown media')
+                source=row['source']
+            ids=sorted(({source} if source is not None else known) - (set(settings.sources) if archived else set()))
+            if execute and 'expected_sources' in body and body['expected_sources']!=ids:raise HTTPException(409,'Source selection changed; preview again')
+            if execute and complete:
+                preview=store.delete_records(ids,a,b,memory,protected,mid,False,True)
+                if preview['protected_count'] and not protected:raise HTTPException(409,'Protected media must be explicitly included')
+                # Disable first, then drain all capture/recognition threads before deleting.
+                with cfg.lock:
+                    settings=cfg.get()
+                    for sid in ids:
+                        if sid in settings.sources:settings.sources[sid].enabled=False
+                    cfg.save(settings)
+                mgr.reconcile()
+                with mgr.lock:
+                    if any(sid in mgr.cameras for sid in ids):raise HTTPException(409,'Source stopping; retry after capture and recognition have stopped')
+            try:result=store.delete_records(ids,a,b,memory,protected,mid,execute,complete)
+            except ValueError as e:raise HTTPException(409,str(e))
+            if execute and complete and not result['failed']:
+                with cfg.lock:
+                    settings=cfg.get()
+                    for sid in ids:settings.sources.pop(sid,None);settings.source_access.pop(sid,None)
+                    cfg.save(settings)
+                    signing_key=secrets.token_bytes(32)
+            return result|{'sources':ids,'complete':complete,'executed':execute}
     @app.put('/api/sources/{source}/enabled')
     def enable_source(source:str,body:dict):
         require_admin()
         if type(body.get('enabled')) is not bool:raise HTTPException(422,'Boolean enabled required')
-        with cfg.lock:
+        with deletion_lock, cfg.lock:
             s=cfg.get()
             if source not in s.sources:raise HTTPException(404,'Unknown source')
             s.sources[source].enabled=body['enabled'];cfg.save(s)
@@ -253,7 +302,6 @@ def create_app(config_path=None,data_dir=None):
                 r=c.get(e.url.rstrip('/')+'/models',headers=headers(e));r.raise_for_status(); models=[x['id'] for x in r.json()['data']]
             return {'model':e.model or (models[0] if models else None),'available_models':models,'configured_model_found':not e.model or e.model in models,'note':'Model listing only; live inference tested by recognition status'}
         except Exception as ex:raise HTTPException(502,str(ex)[:500])
-    import threading
     probe_lock=threading.Lock()
     @app.post('/api/vlm/probe')
     def probe(body:dict):
