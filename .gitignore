@@ -1,0 +1,40 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+*.pyc
+build/
+dist/
+
+# Local configuration and secrets
+.env
+.env.*
+config.toml
+config.json
+*.pem
+*.key
+
+# Runtime data and captured media
+/data/
+/media/
+/recordings/
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.mp4
+*.mkv
+*.ts
+*.jpg
+*.jpeg
+*.sdp
+
+# Local tooling
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.DS_Store

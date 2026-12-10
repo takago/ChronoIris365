@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "chronoiris365"
+version = "0.3.0"
+description = "Persistent vision and memory for AI agents"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pydantic>=2.10,<3", "httpx>=0.27,<1", "Pillow>=10,<13"]
+[project.scripts]
+chronoiris365 = "chronoiris365.__main__:main"
+[tool.setuptools.package-data]
+chronoiris365 = ["static/*"]
+
+[tool.setuptools.packages.find]
+include = ["chronoiris365*"]
