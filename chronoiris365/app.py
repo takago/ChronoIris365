@@ -31,6 +31,22 @@ def bounds(start,end,maxspan=None):
     if not (0<=a<b<1e12) or (maxspan and b-a>maxspan):raise HTTPException(400,'Invalid time range')
     return a,b
 
+# Display precision only: do not modify stored times, signed URLs or durations.
+_MCP_ABSOLUTE_TIMES = frozenset(('start','end','created','checked','now','started','last_frame','observed_end','requested_start','requested_end','time','x-chronoiris365-timestamp'))
+def mcp_seconds(value):
+    if isinstance(value,list):return [mcp_seconds(v) for v in value]
+    if not isinstance(value,dict):return value
+    result={}
+    for k,v in value.items():
+        if k.lower() in _MCP_ABSOLUTE_TIMES and isinstance(v,(int,float)) and not isinstance(v,bool):
+            result[k]=int(v)
+        elif k.lower()=='x-chronoiris365-timestamp' and isinstance(v,str):
+            result[k]=str(int(float(v)))
+        elif k in ('detail','profile','usage','ffmpeg','sources','vlm_inflight'):
+            result[k]=v
+        else:result[k]=mcp_seconds(v)
+    return result
+
 def create_app(config_path=None,data_dir=None):
     home=Path(os.getenv('XDG_CONFIG_HOME',Path.home()/'.config'))/'chronoiris365'
     root=Path(data_dir or os.getenv('CHRONOIRIS365_DATA',Path(os.getenv('XDG_DATA_HOME',Path.home()/'.local/share'))/'chronoiris365'))
@@ -427,7 +443,7 @@ def create_app(config_path=None,data_dir=None):
         if n=='list_sources':return filtered_status()|{'sources':sources()}
         if n=='get_current_scene':return current(s)
         if n in ('get_current_image','get_image_at'):
-            r=live(s) if n=='get_current_image' else snapshot(s,a['time']);rel='/api/live/'+quote(s,safe='')+'.jpg' if n=='get_current_image' else '/api/image_at/'+quote(s,safe='')+'?'+urlencode({'time':a['time']});return [{'type':'text','text':json.dumps(dict(r.headers)|{'url':signed_url(base,rel),'url_note':'Live image URL changes with time' if n=='get_current_image' else 'Archived frame URL'},ensure_ascii=False)},{'type':'image','data':base64.b64encode(r.body).decode(),'mimeType':'image/jpeg'}]
+            r=live(s) if n=='get_current_image' else snapshot(s,a['time']);rel='/api/live/'+quote(s,safe='')+'.jpg' if n=='get_current_image' else '/api/image_at/'+quote(s,safe='')+'?'+urlencode({'time':a['time']});return [{'type':'text','text':json.dumps(mcp_seconds(dict(r.headers)|{'url':signed_url(base,rel),'url_note':'Live image URL changes with time' if n=='get_current_image' else 'Archived frame URL'}),ensure_ascii=False)},{'type':'image','data':base64.b64encode(r.body).decode(),'mimeType':'image/jpeg'}]
         if n=='observe_scene':return observe(s,a)
         if n=='get_scene_at':
             result=at(s,a['time'])
@@ -465,7 +481,7 @@ def create_app(config_path=None,data_dir=None):
         elif method=='tools/call':
             try:
                 base=cfg.get().public_url.rstrip('/') or str(request.base_url).rstrip('/');result=await asyncio.to_thread(call,p['name'],p.get('arguments') or {},base)
-                out['result']={'content':result if isinstance(result,list) and result and isinstance(result[0],dict) and 'type' in result[0] else [{'type':'text','text':json.dumps(result,ensure_ascii=False)}]}
+                out['result']={'content':result if isinstance(result,list) and result and isinstance(result[0],dict) and 'type' in result[0] else [{'type':'text','text':json.dumps(mcp_seconds(result),ensure_ascii=False)}]}
             except Exception as e:out['result']={'content':[{'type':'text','text':str(e)[:1000] if principal.get()==ADMIN or isinstance(e,HTTPException) else 'Tool failed'}],'isError':True}
         else:out['error']={'code':-32601,'message':'Method not found'}
         accept=request.headers.get('accept','')

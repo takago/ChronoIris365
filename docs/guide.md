@@ -15,7 +15,7 @@ Linux Mint 22.3 / Ubuntu系を想定しています．Python 3.11以降，FFmpeg
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv ffmpeg
-unzip ChronoIris365-v0.3.7.zip
+unzip ChronoIris365-v0.3.8.zip
 cd ChronoIris365
 ./install.sh --server
 ~/.local/bin/chronoiris365-server
@@ -489,3 +489,7 @@ SRTの暗号化なしの例は信頼できるLAN向けです．旧Headlessサー
 
 削除はDBに登録済みの記録が対象です．異常終了時の未索引ファイルや `.spool/` の残留物，外部バックアップは自動削除しません．SQLiteは削除済みページを再利用するため，DBファイル自体のサイズが直ちに縮小するとは限りません．安全消去機能ではありません．大規模な削除前には必要に応じてServerを停止し，データディレクトリをバックアップしてください．
 
+
+### 時刻表示（v0.3.8）
+
+Server WebUIの日時はブラウザのローカル時刻で秒単位（YYYY-MM-DD HH:MM:SS）に表示します．MCPの絶対時刻は整数のUNIX秒（小数部分切り捨て）で返します．画像の時刻メタデータも秒単位です．内部DB，REST API，署名付きURL，動画の再生位置，認識所要時間の精度は維持します．秒単位のMCP時刻は表示用の近似値であり，厳密な区間境界の取得にはREST APIを使用してください．

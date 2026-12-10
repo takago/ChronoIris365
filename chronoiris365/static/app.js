@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n};
 let identity={admin:false}, config=null, archiveSources={}, draft=null, status=null, tab='live', selected='', timeline=null, selectedPart=null, timerBusy=false, dirty=false;
-const fmt=t=>t==null?'—':new Date(t*1000).toLocaleString('ja-JP',{hour12:false}), short=t=>t==null?'—':new Date(t*1000).toLocaleTimeString('ja-JP',{hour12:false});
+const fmt=t=>t==null?'—':local(t).replace('T',' '), short=t=>t==null?'—':local(t).slice(11,19);
 const local=t=>{const d=new Date(t*1000);return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,19)}, ts=v=>new Date(v).getTime()/1000, sec=v=>v==null?'—':Number(v).toFixed(2)+' 秒', gb=v=>v==null?'—':(v/1e9).toFixed(2)+' GB';
 async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{...(opts.body?{'Content-Type':'application/json'}:{}),...opts.headers},cache:'no-store'});if(!r.ok){let t=await r.text();try{t=JSON.parse(t).detail||t}catch{}throw Object.assign(new Error(typeof t==='string'?t:JSON.stringify(t)),{status:r.status})}return r.json()}
 const post=(p,b,method='POST')=>api(p,{method,body:JSON.stringify(b)}), enc=encodeURIComponent;
